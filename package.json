@@ -1,0 +1,1 @@
+{"name":"campushire-ai-practice","version":"1.0.0","private":true,"type":"module","scripts":{"start":"node server.mjs","dev":"node --watch server.mjs","test":"node --test","calibrate":"node scoring/calibration.mjs"},"dependencies":{"pg":"^8.23.1","qrcode":"^1.5.4"}}
