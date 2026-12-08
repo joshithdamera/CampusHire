@@ -108,6 +108,11 @@ test("roadmap includes only approved, relevant, time-fitting resources",async()=
   assert.ok(task.resources[0].minutes<=task.minutes);
   assert.ok(task.resources[0].reviewedAt);
   assert.ok(refreshed.roadmap.tasks.filter(t=>t.skillId!=="arrays").every(t=>t.resources.length===0));
+  const edit=await fetch(base+"/api/admin/resources/"+draft.id,{method:"PUT",headers,body:JSON.stringify({title:"Updated array practice",source:"https://example.org/arrays-new",rolePackId:"pack-se-intern-v1",skillIds:["arrays"],minutes:15})});
+  assert.equal(edit.status,200);
+  assert.equal((await edit.json()).approved,false);
+  const afterEdit=await (await fetch(base+"/api/assessments/"+assessment.id,{headers:{"X-Assessment-Token":assessment.accessToken}})).json();
+  assert.equal(afterEdit.roadmap.tasks.find(t=>t.skillId==="arrays").resources.length,0);
 });
 test("student accounts isolate saved assessment history",async()=>{
   const base="http://127.0.0.1:"+port, json={"Content-Type":"application/json"};

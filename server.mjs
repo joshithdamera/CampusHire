@@ -170,6 +170,15 @@ if(req.method==="POST"&&url.pathname==="/api/admin/resources"){
   const resource={id:randomUUID(),title:x.title.trim(),source:source.toString(),rolePackId:p.id,skillIds:[...new Set(x.skillIds)],minutes:x.minutes,approved:false,createdAt:new Date().toISOString(),reviewedAt:null};
   (db.resources||=[]).push(resource);await save(db);return send(res,201,resource);
 }
+if(req.method==="PUT"&&/^\/api\/admin\/resources\/[^/]+$/.test(url.pathname)){
+  const item=(db.resources||[]).find(r=>r.id===url.pathname.split("/")[4]),x=await input(req);
+  if(!item)return send(res,404,{error:"Resource not found"});
+  const p=db.rolePacks.find(q=>q.id===x.rolePackId&&q.approved);
+  let source;try{source=new URL(x.source);if(!["https:","http:"].includes(source.protocol)||source.username||source.password)throw Error()}catch{return send(res,422,{error:"Resource source must be an HTTP or HTTPS URL."})}
+  if(!p||typeof x.title!=="string"||!x.title.trim()||x.title.length>160||!Array.isArray(x.skillIds)||!x.skillIds.length||x.skillIds.some(id=>!p.skills.some(s=>s.id===id))||!Number.isInteger(x.minutes)||x.minutes<1||x.minutes>600)return send(res,422,{error:"Supply a title, approved role pack, valid skills, and duration from 1 to 600 minutes."});
+  Object.assign(item,{title:x.title.trim(),source:source.toString(),rolePackId:p.id,skillIds:[...new Set(x.skillIds)],minutes:x.minutes,approved:false,reviewedAt:null});
+  await save(db);return send(res,200,item);
+}
 if(req.method==="POST"&&/^\/api\/admin\/resources\/[^/]+\/approve$/.test(url.pathname)){
   const item=(db.resources||[]).find(r=>r.id===url.pathname.split("/")[4]);
   if(!item)return send(res,404,{error:"Resource not found"});
