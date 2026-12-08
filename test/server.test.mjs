@@ -12,11 +12,24 @@ await new Promise(resolve=>setTimeout(resolve,350));
 test("serves approved role packs",async()=>{const r=await fetch("http://127.0.0.1:"+port+"/api/role-packs"),x=await r.json();assert.equal(r.status,200);assert.equal(x[0].approved,true);assert.ok(x[0].skills.length>0)});
 test("exposes ten clearly labelled fictional role packs with distinct practice content",async()=>{
   const packs=await (await fetch("http://127.0.0.1:"+port+"/api/role-packs")).json();
-  const demos=packs.filter(p=>p.demo===true);
+  const demos=packs.filter(p=>p.demo===true&&!p.supersedes);
   assert.equal(demos.length,10);
   assert.equal(new Set(demos.map(p=>p.company)).size,10);
   assert.ok(demos.every(p=>p.questions.length===6&&p.needsAdminReview&&p.reviewedAt===null));
   assert.ok(demos.some(p=>p.role.includes("QA"))&&demos.some(p=>p.role.includes("Analyst"))&&demos.some(p=>p.role.includes("Consultant")));
+});
+test("expanded demo packs cover each skill with two questions without removing original packs",async()=>{
+  const packs=await (await fetch("http://127.0.0.1:"+port+"/api/role-packs")).json();
+  const expanded=packs.filter(p=>p.supersedes);
+  assert.equal(expanded.length,11);
+  for(const pack of expanded){assert.ok(packs.some(p=>p.id===pack.supersedes));for(const skill of pack.skills)assert.ok(pack.questions.filter(q=>q.skillId===skill.id).length>=2,pack.role+" / "+skill.id)}
+  const se=expanded.find(p=>p.supersedes==="pack-se-intern-v1");
+  const r=await fetch("http://127.0.0.1:"+port+"/api/assessments",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({rolePackId:se.id,consent:true,responses:{q1:"An array is contiguous and permits random access by index. A linked list uses pointers and nodes and supports insertion and deletion.",q7:"For indexed random access an array is appropriate. A linked list with nodes and pointers helps insertion, depending on position."},availableHours:3,visitAt:new Date(Date.now()+86400000).toISOString()})});
+  assert.equal(r.status,201);const result=await r.json();const arrays=result.profile.find(x=>x.skillId==="arrays");assert.equal(arrays.evidenceCount,2);assert.notEqual(arrays.score,null);
+  const reviewSession=await (await fetch("http://127.0.0.1:"+port+"/api/assessments",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({rolePackId:se.id,consent:true,reviewConsent:true,responses:{q1:"Arrays have contiguous memory with indexed access."},availableHours:3,visitAt:new Date(Date.now()+86400000).toISOString()})})).json();
+  const login=await fetch("http://127.0.0.1:"+port+"/api/admin/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email:"admin@campushire.demo",password:"CampusHire!2026"})});
+  const detail=await (await fetch("http://127.0.0.1:"+port+"/api/admin/reviews/"+reviewSession.id,{headers:{cookie:login.headers.get("set-cookie")}})).json();
+  assert.equal(detail.questions[0].review_status,"synthetic_unreviewed");assert.ok(detail.questions[0].answer_guide);assert.ok(detail.questions[0].rubric_anchors["4"]);
 });
 test("requires consent before storing an assessment",async()=>{const r=await fetch("http://127.0.0.1:"+port+"/api/assessments",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({rolePackId:"pack-se-intern-v1",consent:false})});assert.equal(r.status,422)});
 test("scores content, flags instruction-like text, and builds a roadmap",async()=>{

@@ -7,6 +7,7 @@ import QRCode from "qrcode";
 import { scoreAnswerWithOpenAI } from "./scoring/openai.mjs";
 import { scoreAnswerWithGroq } from "./scoring/groq.mjs";
 import { demoPacks } from "./demo/catalog.mjs";
+import { expandedDemoPacks } from "./demo/expanded.mjs";
 import pg from "pg";
 
 const port=Number(process.env.PORT||3000), root=process.cwd(), dir=process.env.CAMPUSHIRE_DATA_DIR||join(root,"data"), dbFile=join(dir,"database.json");
@@ -26,15 +27,16 @@ const seed={id:"pack-se-intern-v1",role:"Software Engineering Intern",level:"int
 {id:"q4",skillId:"debugging",prompt:"How would you debug a program that passes small tests but fails on large inputs?",points:[["complexity","timeout","performance"],["memory","overflow","stack"],["edge","boundary","stress"],["log","profile","isolate","reproduce"]]},
 {id:"q5",skillId:"behavioral",prompt:"Describe a time you received difficult feedback. What did you change afterward?",points:[["project","during","when"],["role","responsible","task"],["changed","asked","practised","decided"],["result","improved","afterward"]]},
 {id:"q6",skillId:"behavioral",prompt:"A teammate disagrees with your technical approach. How would you resolve it?",points:[["listen","understand","ask"],["data","benchmark","prototype","trade"],["agree","decide","mentor","compromise"],["respect","team","outcome","goal"]]}]};
-const initialDb=()=>({rolePacks:[seed,...demoPacks],assessments:[],demoCatalogVersion:1});
+const expandedPacks=expandedDemoPacks(seed,demoPacks);
+const initialDb=()=>({rolePacks:[seed,...demoPacks,...expandedPacks],assessments:[],demoCatalogVersion:2});
 async function load(){
   if(pool){
     await pool.query("CREATE TABLE IF NOT EXISTS campushire_store (id integer PRIMARY KEY CHECK (id = 1), version bigint NOT NULL, data jsonb NOT NULL)");
     await pool.query("INSERT INTO campushire_store (id, version, data) VALUES (1, 0, $1::jsonb) ON CONFLICT (id) DO NOTHING",[JSON.stringify(initialDb())]);
     const result=await pool.query("SELECT data, version FROM campushire_store WHERE id=1"),record=result.rows[0],db=record.data;
-    Object.defineProperty(db,"_storageVersion",{value:String(record.version),writable:true,enumerable:false});return db;
+    Object.defineProperty(db,"_storageVersion",{value:String(record.version),writable:true,enumerable:false});if((db.demoCatalogVersion||0)<2){const ids=new Set(db.rolePacks.map(p=>p.id));db.rolePacks.push(...expandedPacks.filter(p=>!ids.has(p.id)));db.demoCatalogVersion=2;try{await save(db)}catch(e){if(e.status===409)return load();throw e}}return db;
   }
-  await mkdir(dir,{recursive:true});if(!existsSync(dbFile)){const x=initialDb();await writeFile(dbFile,JSON.stringify(x,null,2));return x}const x=JSON.parse(await readFile(dbFile,"utf8"));if(!x.demoCatalogVersion){const ids=new Set(x.rolePacks.map(p=>p.id));x.rolePacks.push(...demoPacks.filter(p=>!ids.has(p.id)));x.demoCatalogVersion=1;await writeFile(dbFile,JSON.stringify(x,null,2))}return x
+  await mkdir(dir,{recursive:true});if(!existsSync(dbFile)){const x=initialDb();await writeFile(dbFile,JSON.stringify(x,null,2));return x}const x=JSON.parse(await readFile(dbFile,"utf8"));if((x.demoCatalogVersion||0)<2){const ids=new Set(x.rolePacks.map(p=>p.id));x.rolePacks.push(...demoPacks.filter(p=>!ids.has(p.id)),...expandedPacks.filter(p=>!ids.has(p.id)));x.demoCatalogVersion=2;await writeFile(dbFile,JSON.stringify(x,null,2))}return x
 }
 async function save(x){if(!pool)return writeFile(dbFile,JSON.stringify(x,null,2));const result=await pool.query("UPDATE campushire_store SET data=$1::jsonb, version=version+1 WHERE id=1 AND version=$2 RETURNING version",[JSON.stringify(x),x._storageVersion]);if(!result.rowCount){const error=new Error("Data changed concurrently. Please retry.");error.status=409;throw error}x._storageVersion=String(result.rows[0].version)}
 const send=(res,status,x)=>{res.writeHead(status,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"});res.end(JSON.stringify(x))};
@@ -45,7 +47,7 @@ const handoffs=new Map(), tutorSessions=new Map();
 function studentId(req){const session=studentSessions.get(cookie(req).campushire_student);if(!session||session.expires<Date.now())return null;return session.userId}
 function studentCookie(res,userId){const token=randomBytes(32).toString("base64url");studentSessions.set(token,{userId,expires:Date.now()+8*3600000});res.setHeader("Set-Cookie","campushire_student="+token+"; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800"+(process.env.NODE_ENV==="production"?"; Secure":""))}
 async function input(req){let raw="";for await(const chunk of req){raw+=chunk;if(raw.length>1000000)throw Error("Request too large")}try{return JSON.parse(raw||"{}")}catch{throw Error("Invalid JSON body")}}
-const publicPack=p=>({id:p.id,company:p.company||null,role:p.role,level:p.level,source:p.source,retrievedAt:p.retrievedAt,reviewedAt:p.reviewedAt,approved:p.approved,demo:p.demo===true,skills:p.skills,questions:p.questions.map(({id,skillId,prompt})=>({id,skillId,prompt})),uncertainties:p.uncertainties,needsAdminReview:p.needsAdminReview});
+const publicPack=p=>({id:p.id,company:p.company||null,role:p.role,level:p.level,source:p.source,retrievedAt:p.retrievedAt,reviewedAt:p.reviewedAt,approved:p.approved,demo:p.demo===true,supersedes:p.supersedes||null,skills:p.skills,questions:p.questions.map(({id,skillId,prompt})=>({id,skillId,prompt})),uncertainties:p.uncertainties,needsAdminReview:p.needsAdminReview});
 function validatePack(p){
   const errors=[];
   if(!p||typeof p!=="object")return ["A role pack object is required."];
@@ -190,7 +192,7 @@ if(req.method==="GET"&&/^\/api\/admin\/reviews\/[^/]+$/.test(url.pathname)){
   const a=db.assessments.find(x=>x.id===url.pathname.split("/")[4]&&x.reviewConsent===true);
   if(!a)return send(res,404,{error:"Review not found"});
   const p=db.rolePacks.find(x=>x.id===a.rolePackId);
-  return send(res,200,{id:a.id,createdAt:a.createdAt,role:p?.role||"Unknown",questions:(p?.questions||[]).map(q=>({id:q.id,skillId:q.skillId,prompt:q.prompt,points:q.points,response:a.responses?.[q.id]||"",automatic:a.perAnswer.find(x=>x.questionId===q.id)})),reviews:a.reviews||[]});
+  return send(res,200,{id:a.id,createdAt:a.createdAt,role:p?.role||"Unknown",questions:(p?.questions||[]).map(q=>({id:q.id,skillId:q.skillId,prompt:q.prompt,points:q.points,answer_guide:q.answer_guide||null,rubric_anchors:q.rubric_anchors||null,review_status:q.review_status||null,response:a.responses?.[q.id]||"",automatic:a.perAnswer.find(x=>x.questionId===q.id)})),reviews:a.reviews||[]});
 }
 if(req.method==="POST"&&/^\/api\/admin\/reviews\/[^/]+$/.test(url.pathname)){
   const a=db.assessments.find(x=>x.id===url.pathname.split("/")[4]&&x.reviewConsent===true),x=await input(req);
