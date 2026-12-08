@@ -53,6 +53,21 @@ RETENTION_DAYS=30
 
 The sign-in implementation is prototype-grade: sessions are held in server memory. Production needs an institution-approved identity provider, HTTPS-only secure cookies, CSRF controls, audit logging, role-based access, encryption at rest, and a managed database.
 
+## Student email verification
+
+Email verification is disabled by default so existing deployments continue working until a sender is configured. Existing student accounts retain access and are not represented as verified. Once enabled, new accounts must enter a six-digit code before they can sign in. Codes expire after ten minutes, allow five failed attempts, and can be resent after one minute using the account password.
+
+To enable it in Render, create a Resend account, verify a sending domain, and add the following environment variables as secrets in Render (never commit or share keys):
+
+- EMAIL_VERIFICATION_ENABLED=true
+- RESEND_API_KEY: your Resend API key
+- VERIFICATION_FROM_EMAIL: an address on the verified sending domain
+- VERIFICATION_SECRET: a random secret of at least 32 characters used to protect stored code hashes
+
+Restart the service after configuration. Enabling verification without all required values stops startup rather than silently bypassing verification. Test the flow using an email address you control. Resend's test sender may only send to the account owner; delivery to arbitrary students requires the provider's domain setup. For isolated development only, EMAIL_VERIFICATION_TEST_MODE=true returns the code in the response; this mode is forcibly disabled in production and must never be used with real data.
+
+This feature does not provide password reset, email change, provider-independent delivery guarantees, IP-based abuse protection, or an audit-complete identity system. Existing pre-verification accounts are not automatically verified; plan a separately communicated migration before requiring verification for them.
+
 ## Current prototype limitations
 
 All included role packs are synthetic demonstrations, not human-reviewed company JDs or actual interview questions. The expanded software engineering demo has 12 questions, while the other ten expanded demos have six each; every skill has at least two questions. Original versions remain available for historical reports and existing events. Suggested answer concepts and generic rubrics are unreviewed, and no human reviews have been fabricated. Scoring matches keywords and has not been calibrated against human-scored answers; it cannot reliably assess correctness and must not be used to make decisions about students. The 0.5 comparison threshold is a design rule, not a validated statistical confidence measure. The resource library starts empty and needs human-reviewed materials. Guest assessment access is limited to an in-memory session token; signed-in students can reopen their own assessments. Student accounts are local prototypes without email verification, password reset, login rate limits, or production-grade identity infrastructure and must not be exposed publicly. Automated JD extraction, AI interviewing and tutoring, coding/MCQ grading, calibrated AI scoring, accessibility preferences, and scheduled deletion are not implemented. The role-pack admin accepts structured JSON; it does not yet generate a pack from a job description. Event selection links the assessment to an event, but event-specific analytics are not yet available. The local database is not designed for concurrent production traffic.

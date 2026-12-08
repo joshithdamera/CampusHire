@@ -9,9 +9,11 @@ import { scoreAnswerWithGroq } from "./scoring/groq.mjs";
 import { demoPacks } from "./demo/catalog.mjs";
 import { expandedDemoPacks } from "./demo/expanded.mjs";
 import pg from "pg";
+import {verificationConfig,makeChallenge,matchesChallenge,sendVerificationEmail} from "./verification/email.mjs";
 
 const port=Number(process.env.PORT||3000), root=process.cwd(), dir=process.env.CAMPUSHIRE_DATA_DIR||join(root,"data"), dbFile=join(dir,"database.json");
 const pool=process.env.DATABASE_URL?new pg.Pool({connectionString:process.env.DATABASE_URL,ssl:process.env.PG_SSL==="true"?{rejectUnauthorized:true}:undefined}):null;
+const emailVerification=verificationConfig();
 const adminEmail=process.env.ADMIN_EMAIL||"admin@campushire.demo", adminPassword=process.env.ADMIN_PASSWORD||"CampusHire!2026", retention=Number(process.env.RETENTION_DAYS||30), sessions=new Map();
 if(process.env.NODE_ENV==="production"&&(!process.env.ADMIN_EMAIL||!process.env.ADMIN_PASSWORD||process.env.ADMIN_PASSWORD.length<16||!process.env.DATABASE_URL))throw Error("Production requires DATABASE_URL, ADMIN_EMAIL, and an ADMIN_PASSWORD of at least 16 characters.");
 const seed={id:"pack-se-intern-v1",role:"Software Engineering Intern",level:"intern",source:"Demo role description",retrievedAt:"2026-12-07",reviewedAt:"2026-12-07",approved:true,needsAdminReview:true,uncertainties:["Demo pack: replace its source with a reviewed job description before real use."],skills:[
@@ -98,13 +100,34 @@ if(req.method==="POST"&&url.pathname==="/api/student/register"){
   const x=await input(req),email=typeof x.email==="string"?x.email.trim().toLowerCase():"",password=x.password;
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254||typeof password!=="string"||password.length<12||password.length>128)return send(res,422,{error:"Enter a valid email and a password of 12–128 characters."});
   if((db.students||[]).some(u=>u.email===email))return send(res,409,{error:"This account already exists."});
-  const salt=randomBytes(16).toString("hex"),user={id:randomUUID(),email,salt,passwordHash:scryptSync(password,salt,64).toString("hex"),createdAt:new Date().toISOString()};
-  (db.students||=[]).push(user);await save(db);studentCookie(res,user.id);return send(res,201,{email:user.email});
+  const salt=randomBytes(16).toString("hex"),user={id:randomUUID(),email,salt,passwordHash:scryptSync(password,salt,64).toString("hex"),createdAt:new Date().toISOString(),emailVerified:emailVerification.enabled?false:null};
+  let challenge;if(emailVerification.enabled){challenge=makeChallenge(user.id,emailVerification.secret);user.emailChallenge=challenge.record}
+  (db.students||=[]).push(user);await save(db);
+  if(challenge){try{await sendVerificationEmail({email:user.email,code:challenge.code,config:emailVerification})}catch{return send(res,503,{error:"Account created but the email could not be sent. Use Resend code to retry."})}return send(res,201,{verificationRequired:true,email:user.email,...(emailVerification.testMode?{testCode:challenge.code}:{})})}
+  studentCookie(res,user.id);return send(res,201,{email:user.email,verificationRequired:false});
 }
 if(req.method==="POST"&&url.pathname==="/api/student/login"){
   const x=await input(req),email=typeof x.email==="string"?x.email.trim().toLowerCase():"",user=(db.students||[]).find(u=>u.email===email);
   if(!user||typeof x.password!=="string"||x.password.length>128||!timingSafeEqual(scryptSync(x.password,user.salt,64),Buffer.from(user.passwordHash,"hex")))return send(res,401,{error:"Invalid credentials."});
+  if(user.emailVerified===false)return send(res,403,{error:"Verify your email before signing in.",verificationRequired:true});
   studentCookie(res,user.id);return send(res,200,{email:user.email});
+}
+if(req.method==="POST"&&url.pathname==="/api/student/verify-email"){
+  if(!emailVerification.enabled)return send(res,503,{error:"Email verification is not enabled."});
+  const x=await input(req),email=typeof x.email==="string"?x.email.trim().toLowerCase():"",user=(db.students||[]).find(u=>u.email===email&&u.emailVerified===false);
+  if(!user||!user.emailChallenge)return send(res,400,{error:"Invalid or expired verification code."});
+  const challenge=user.emailChallenge,valid=matchesChallenge(user.id,String(x.code||""),challenge,emailVerification.secret);
+  if(!valid){challenge.attempts=Math.min(5,challenge.attempts+1);await save(db);return send(res,400,{error:"Invalid, expired, or locked code. Request a new one."})}
+  user.emailVerified=true;delete user.emailChallenge;await save(db);studentCookie(res,user.id);return send(res,200,{email:user.email,verified:true});
+}
+if(req.method==="POST"&&url.pathname==="/api/student/resend-code"){
+  if(!emailVerification.enabled)return send(res,503,{error:"Email verification is not enabled."});
+  const x=await input(req),email=typeof x.email==="string"?x.email.trim().toLowerCase():"",user=(db.students||[]).find(u=>u.email===email&&u.emailVerified===false);
+  if(!user||typeof x.password!=="string"||x.password.length>128||!timingSafeEqual(scryptSync(x.password,user.salt,64),Buffer.from(user.passwordHash,"hex")))return send(res,401,{error:"Invalid credentials or account already verified."});
+  if(user.emailChallenge&&Date.now()-user.emailChallenge.sentAt<60000)return send(res,429,{error:"Wait one minute before requesting another code."});
+  const challenge=makeChallenge(user.id,emailVerification.secret);user.emailChallenge=challenge.record;await save(db);
+  try{await sendVerificationEmail({email:user.email,code:challenge.code,config:emailVerification})}catch{return send(res,503,{error:"Unable to send the verification email. Try again later."})}
+  return send(res,200,{sent:true,...(emailVerification.testMode?{testCode:challenge.code}:{})});
 }
 if(req.method==="POST"&&url.pathname==="/api/student/logout"){studentSessions.delete(cookie(req).campushire_student);res.setHeader("Set-Cookie","campushire_student=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");return send(res,200,{ok:true})}
 if(req.method==="GET"&&url.pathname==="/api/student/me"){const user=(db.students||[]).find(u=>u.id===studentId(req));return user?send(res,200,{email:user.email}):send(res,401,{error:"Student sign-in required."})}
